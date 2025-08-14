@@ -30,7 +30,7 @@ logger.setLevel(logging.ERROR)
 logger.setLevel(logging.INFO)
 
 
-def fetch_8x8_times(access_key, secret):
+def fetch_8x8_times(access_key, secret, init_date):
     """
     Request la cual sera la principal que llamara a las demas para obtener los datos de tiempos de 8x8
     """
@@ -43,7 +43,7 @@ def fetch_8x8_times(access_key, secret):
     }
     
     # generacion de reporte
-    report_id = generate_8x8_report(headers)
+    report_id = generate_8x8_report(init_date, headers)
     # verificacion de creacion
     attempts = 0
     while True:
@@ -53,7 +53,7 @@ def fetch_8x8_times(access_key, secret):
 
         attempts += 1
         time.sleep(3)
-        if(attempts == 5):
+        if(attempts == 40):
             raise RuntimeError("Verification on report creation was not available job suspended")
     
     # obtencion de datos
@@ -82,7 +82,7 @@ def authenticate(access_key, secret):
     else:
         raise Exception("Authentication failed with status code: " + str(response.status_code))
 
-def generate_8x8_report(headers):
+def generate_8x8_report(init_date,headers):
     """Segunda peticion donde generaremos el reporte conforme se solicito"""
     
     # Reporte tiene que ser cada 15 min del dia creo?
@@ -95,8 +95,8 @@ def generate_8x8_report(headers):
             # yyyy-mm-dd
             #"start": f"{current_date.strftime('%Y-%m-%dT%H:%M:00Z')}", 
             #"end": f"{current_date_plus_15.strftime('%Y-%m-%dT%H:%M:00Z')}"
-            "start": "2025-07-01T06:00:00Z", 
-            "end":  "2025-07-01T22:00:00Z"
+            "start": "{}T06:00:00Z".format(init_date), 
+            "end":  "{}T22:00:00Z".format(init_date)
         }, # ultimo registrado 07 julio
         "groupBy": { "name": "agent" },
         "metrics": ["loggedInTime", "busyTime", "onBreakTime", "workingOfflineTime", "availableTime"],
@@ -231,9 +231,18 @@ def main():
     try:
         access_key = ACCESS_KEY
         secret = SECRET
-        eight_by_eight_data  = fetch_8x8_times(access_key, secret)
-        insert_8x8_times(eight_by_eight_data)
-        logger.info("INSERCION COMPLETADA")
+        init_date = datetime(2025,6,5).date()
+        end_date_month = datetime(2025,6,30).date()
+
+        while True:
+            if(init_date <= end_date_month):
+                eight_by_eight_data  = fetch_8x8_times(access_key, secret, init_date)
+                insert_8x8_times(eight_by_eight_data)
+                logger.info("{}, INSERCION COMPLETADA".format(init_date))
+                print("{}, INSERCION COMPLETADA".format(init_date))
+                init_date = init_date + timedelta(days=1)
+            else:
+                break
             
 
     except Exception as e:
