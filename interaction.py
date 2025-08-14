@@ -1,4 +1,6 @@
 import pymysql
+from contextlib import closing
+
 import logging
 import os
 import sys
@@ -30,7 +32,11 @@ logger.setLevel(logging.ERROR)
 logger.setLevel(logging.INFO)
 
 
-def fetch_8x8_interactions(access_key, secret):
+NUM_COLS = 36  # must match your INSERT column count
+INSERT_SQL = """INSERT INTO `interactions_8x8` (outbound_phone_code, media_type, queue_id, queue_time, queue_name,interaction_id, orig_interaction_id, destination_original, interaction_direction,interaction_type, interaction_labels, create_timestamp, end_timestamp, agent_id,agent_name, accept_timestamp, phone_code_text, phone_code_id, busy_duration,handling_duration, total_time, ivr_treatment_time, max_hold_time, hold_count,total_hold_time, queue_wait_duration, record_id, offer_action, disposition_code,ext_trans_data, wrap_up_code, wrap_up_text, wrap_up_duration,warm_transfers_completed, transaction_id, offer_duration) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s);"""
+
+
+def fetch_8x8_interactions(access_key, secret, init_date):
     """
     Request la cual sera la principal que llamara a las demas para obtener los datos de tiempos de 8x8
     """
@@ -43,7 +49,7 @@ def fetch_8x8_interactions(access_key, secret):
     }
     logger.info("AUTENTICACION COMPLETADA")
     # generacion de reporte
-    report_id = generate_8x8_report(headers)
+    report_id = generate_8x8_report(init_date, headers)
     # verificacion de creacion
     logger.info("GENERACION DE REPORTE INICIADA")
     attempts = 0
@@ -53,8 +59,8 @@ def fetch_8x8_interactions(access_key, secret):
             break
 
         attempts += 1
-        time.sleep(4)
-        if(attempts == 200):
+        time.sleep(3)
+        if(attempts == 40):
             raise RuntimeError("Verification on report creation was not available job suspended")
     logger.info("OBTENCION DE DATOS INICIADA")
     # obtencion de datos
@@ -83,7 +89,7 @@ def authenticate(access_key, secret):
     else:
         raise Exception("Authentication failed with status code: " + str(response.status_code))
 
-def generate_8x8_report(headers):
+def generate_8x8_report(init_date, headers):
     """Segunda peticion donde generaremos el reporte conforme se solicito"""
     
     # Reporte tiene que ser cada 15 min del dia creo?
@@ -152,8 +158,8 @@ def generate_8x8_report(headers):
             # yyyy-mm-dd
             #"start": f"{current_date.strftime('%Y-%m-%dT%H:%M:00Z')}", 
             #"end": f"{current_date_plus_15.strftime('%Y-%m-%dT%H:%M:00Z')}"
-            "start": "2025-07-01T06:00:00Z", 
-            "end":  "2025-07-01T22:00:00Z"
+            "start": "{}T06:00:00Z".format(init_date), 
+            "end":  "{}T22:00:00Z".format(init_date) # 22:00:00Z
         }, # ultimo registrado 07 julio
         "timezone": "America/Los_Angeles",
         "intraDayTimeRange": {
@@ -186,7 +192,6 @@ def verify_report_status(report_id, headers):
     except requests.exceptions.RequestException as error:
         raise RuntimeError("Error on third request to 8x8" + error)
 
-
 def fetch_data_from_report(report_id, headers):
     """
     En esta peticion obtenemos y juntamos todos los datos del reporte generado
@@ -213,62 +218,68 @@ def fetch_data_from_report(report_id, headers):
 
     final_arr = []
     for agent in agents_full_data:
-        # print(agent['items'])
-        # inner_agent = {}
-        # inner_agent['start_time'] = agent['items'][0]['value']
-        # inner_agent['end_time'] = agent['items'][1]['value']
-        # inner_agent['agent'] = agent['items'][2]['value']
-        # inner_agent['agent_id'] = agent['items'][3]['value']
-        # inner_agent['available_time'] = agent['items'][4]['value']
-        # inner_agent['busy_time'] = agent['items'][5]['value']
-        # inner_agent['logged_in_time'] =  agent['items'][6]['value']
-        # inner_agent['on_break_time'] =  agent['items'][7]['value']
-        # inner_agent['working_offline_time'] = agent['items'][8]['value']
-
         # final_arr.append(inner_agent)
+        labels_val = g(agent, 8, 'value', default=[])
+        interaction_labels = ",".join(labels_val) if isinstance(labels_val, list) else labels_val
 
-        final_arr.append((agent['items'][15]['value'], #  outboundPhoneCode
-                          agent['items'][11]['value'], # mediaType
-                          agent['items'][38]['value'], # queueId
-                          agent['items'][40]['value'], # queueTime
-                          agent['items'][39]['value'], # queueName
-                          agent['items'][7]['value'], # interactionId
-                          agent['items'][12]['value'], # originalTransactionId
-                          agent['items'][2]['value'], # destination
-                          agent['items'][3]['value'], # direction
-                          
-                          agent['items'][9]['value'], # interactionType
-                          ",".join(agent['items'][8]['value']), # interactionLabels
-                            agent['items'][1]['value'], # creationTime
-                            agent['items'][6]['value']['value'], # finishedTime
-                            agent['items'][27]['value'][0] if type(agent['items'][27]) != None and len(agent['items'][27]['value']) > 0 else None, # participantId
-                            agent['items'][14]['value'], # origination
-                            agent['items'][0]['value'], # time
 
-                            agent['items'][19]['value'], # outboundPhoneCodeText
-                            agent['items'][16]['value'], # outboundPhoneCodeId
-                            agent['items'][22]['value'], # participantBusyDuration
-                            agent['items'][23]['value'], # participantHandlingDuration
-                            agent['items'][34]['value'], # participantProcessingDuration
-                            agent['items'][10]['value'], # ivrTreatmentDuration
-                            agent['items'][28]['value'], # participantLongestHoldDuration
-                            agent['items'][25]['value'], # participantHold
-                            agent['items'][26]['value'], # participantHoldDuration
-
-                            agent['items'][41]['value'], # queueWaitDuration
-                            # agent['items'][]['value'], # campaign_name
-                            agent['items'][42]['value'], # recordId
-                            agent['items'][31]['value'][0] if type(agent['items'][31]) != None and len(agent['items'][31]['value']) > 0 else None, # participantOfferAction
-                            agent['items'][4]['value'], # dispositionAction
-                            agent['items'][5]['value'], # externalTransactionData
-                            agent['items'][45]['value'][0] if type(agent['items'][45]) != None and len(agent['items'][45]['value']) > 0 else None, # wrapUpCode
-                            agent['items'][47]['value'][0] if type(agent['items'][47]) != None and len(agent['items'][47]['value']) > 0 else None, # wrapUpCodeText
-                            agent['items'][36]['value'], # participantWrapUpDuration
-                            agent['items'][44]['value'], # warmTransfersCompleted
-                            agent['items'][43]['value'], # transactionId
-                            agent['items'][32]['value']['value'], # participantOfferDuration
-                          ))
+        final_arr.append((
+            g(agent, 15, 'value'),  # outboundPhoneCode
+            g(agent, 11, 'value'),  # mediaType
+            g(agent, 38, 'value'),  # queueId
+            g(agent, 40, 'value'),  # queueTime
+            g(agent, 39, 'value'),  # queueName
+            g(agent, 7,  'value'),  # interactionId
+            g(agent, 12, 'value'),  # originalTransactionId
+            g(agent, 2,  'value'),  # destination
+            g(agent, 3,  'value'),  # direction
+            g(agent, 9,  'value'),  # interactionType
+            interaction_labels,     # interactionLabels
+            g(agent, 1,  'value'),  # creationTime
+            g(agent, 6,  'value', 'value'),  # finishedTime
+            first(g(agent, 27, 'value', default=None)),  # participantId
+            g(agent, 14, 'value'),  # origination
+            g(agent, 0,  'value'),  # time
+            g(agent, 19, 'value'),  # outboundPhoneCodeText
+            g(agent, 16, 'value'),  # outboundPhoneCodeId
+            g(agent, 22, ('value','value')),  # participantBusyDuration
+            g(agent, 23, ('value','value')),  # participantHandlingDuration
+            g(agent, 34, ('value','value')),  # participantProcessingDuration
+            g(agent, 10, ('value','value')),  # ivrTreatmentDuration
+            g(agent, 28, ('value','value')),  # participantLongestHoldDuration
+            g(agent, 25, 'value'),  # participantHold
+            g(agent, 26, ('value','value')),  # participantHoldDuration
+            g(agent, 41, ('value','value')),  # queueWaitDuration
+            g(agent, 42, 'value'),  # recordId
+            first(g(agent, 31, 'value', default=None)),  # participantOfferAction
+            g(agent, 4,  'value'),  # dispositionAction
+            g(agent, 5,  'value'),  # externalTransactionData
+            first(g(agent, 45, 'value', default=None)),  # wrapUpCode
+            first(g(agent, 47, 'value', default=None)),  # wrapUpCodeText
+            g(agent, 36, ('value','value')),  # participantWrapUpDuration
+            g(agent, 44, 'value'),  # warmTransfersCompleted
+            g(agent, 43, 'value'),  # transactionId
+            g(agent, 32, 'value', 'value'),  # participantOfferDuration
+        ))
     return final_arr
+
+def g(agent, idx, *path, default=None):
+    """Safely get agent['items'][idx][path...], or default if anything is missing/wrong."""
+    try:
+        v = agent['items'][idx]
+        for k in path:
+            v = v[k]
+        return v
+    except (KeyError, IndexError, TypeError):
+        return default
+
+def first(x, default=None):
+    """Return x[0] if x is a sequence with at least one item; else default."""
+    try:
+        return x[0]
+    except (TypeError, IndexError):
+        return default
+
 
 
 def to_iso8601(dt):
@@ -277,40 +288,84 @@ def to_iso8601(dt):
 
 
 # TODO FALTA AJUSTAR CONSULTAS
-def insert_8x8_interactions(times_arr):
+def insert_8x8_interactions(times_arr, batch_size=200):
+    """
+    Inserts each tuple in times_arr individually, with robust validation and logging.
+    Returns a summary dict with counts and failed rows.
+    """
+    summary = {
+        "attempted": len(times_arr),
+        "inserted": 0,
+        "skipped_bad_length": 0,
+        "failed": 0,
+        "failed_rows": []  # list of (index, row, error_str)
+    }
+
     try:
         conn = pymysql.connect(
             host=db_host,
             user=db_user,
             password=db_pass,
-            database=db_db
+            database=db_db,
+            autocommit=False  # we'll commit in batches
         )
-        cursor = conn.cursor()
+        with closing(conn), closing(conn.cursor()) as cursor:
+            batch_inserts = 0
 
-        query = """INSERT INTO `8X8_times_noor` (outbound_phone_code, media_type, queue_id, queue_time, queue_name, interaction_id, orig_interaction_id,
-        destination_original, interaction_direction, interaction_type, interaction_labels, create_timestamp, end_timestamp, agent_id,
-        agent_name, accept_timestamp, phone_code_text, phone_code_id, busy_duration, handling_duration, total_time, ivr_treatment_time,
-        max_hold_time, hold_count, total_hold_time, queue_wait_duration, record_id, offer_action, disposition_code, ext_trans_data,
-        wrap_up_code, wrap_up_text, wrap_up_duration, warm_transfers_completed, transaction_id, offer_duration)
-        VALUES (%s, %s,%s, %s,%s, %s,%s, %s,%s, %s, %s, %s,%s, %s,%s,%s, %s,%s, %s, %s, %s,%s, %s,%s, %s,%s, %s,%s, %s, %s, %s,%s, %s,%s, %s,%s)"""
-        cursor.executemany(query, times_arr)
+            for i, row in enumerate(times_arr):
+                # 1) Validate tuple size
+                if not isinstance(row, (list, tuple)) or len(row) != NUM_COLS:
+                    summary["skipped_bad_length"] += 1
+                    err_msg = f"Row {i}: expected {NUM_COLS} values, got {len(row) if isinstance(row,(list,tuple)) else 'non-sequence'}"
+                    logger.error(err_msg)
+                    summary["failed_rows"].append((i, row, err_msg))
+                    continue
 
-        conn.commit()
-        cursor.close()
-        conn.close()
+                # 2) Try insert row-by-row to pinpoint failures
+                try:
+                    cursor.execute(INSERT_SQL, row)
+                    summary["inserted"] += 1
+                    batch_inserts += 1
+                except Exception as e:
+                    summary["failed"] += 1
+                    err_msg = f"Row {i} insert failed: {e}"
+                    logger.error(err_msg)
+                    summary["failed_rows"].append((i, row, str(e)))
+                    # Optionally continue; don’t raise so other rows still insert
+
+                # 3) Commit in batches for safety + performance
+                if batch_inserts >= batch_size:
+                    conn.commit()
+                    batch_inserts = 0
+
+            # Final commit for remainder
+            conn.commit()
+
     except Exception as e:
-        print(e)
-        logger.error(e)
+        # Connection-level or cursor-level error
+        logger.exception(f"DB error: {e}")
+        # Don't re-raise; return summary so you still see what happened
+
+    return summary
 
 def main():
     try:
         access_key = ACCESS_KEY
         secret = SECRET
-        logger.info("OBTENCION DE LA DATA INICIADA")
-        eight_by_eight_data  = fetch_8x8_interactions(access_key, secret)
-        logger.info("INSERCION COMENZADA")
-        insert_8x8_interactions(eight_by_eight_data)
-        logger.info("INSERCION COMPLETADA")
+        init_date = datetime(2025,5,1).date()
+        end_date_month = datetime(2025,5,30).date()
+
+        while True:
+            if(init_date <= end_date_month):
+                logger.info("{} OBTENCION DE LA DATA INICIADA".format(init_date))
+                eight_by_eight_data  = fetch_8x8_interactions(access_key, secret, init_date)
+                logger.info("INSERCION COMENZADA")
+                insert_8x8_interactions(eight_by_eight_data)
+                logger.info("INSERCION COMPLETADA")
+                print("{} INSERCION COMPLETADA".format(init_date))
+                init_date = init_date + timedelta(days=1)
+            else:
+                break
             
 
     except Exception as e:
